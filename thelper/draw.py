@@ -377,9 +377,28 @@ def draw_predicts(images, preds=None, targets=None, swap_channels=False, redraw=
 
 
 def draw_segments(images, preds=None, masks=None, color_map=None, redraw=None, block=False,
-                  segm_threshold=None, target_class=None, target_threshold=None, **kwargs):
+                  segm_threshold=None, target_class=None, target_threshold=None,
+                  swap_channels=False, return_images=False, **kwargs):
     """Draws and returns a set of segmentation results."""
+    if swap_channels:
+        if images.ndim != 4:
+            raise AssertionError("unexpected swap for images tensor that is not 4-dim (BxCxHxW -> BxHxWxC)")
+        if preds is not None:
+            if preds.ndim != 4 or images.shape[2] != preds.shape[2] or images.shape[3] != preds.shape[3]:
+                raise AssertionError("unexpected predictions tensor is not of 4D format (BxCxHxW) matching images")
+        if masks is not None:
+            if masks.ndim == 4 and images.shape[2] == masks.shape[2] and images.shape[3] == masks.shape[3]:
+                masks = np.transpose(masks, (0, 2, 3, 1)).squeeze(axis=3)
+            elif masks.ndim == 3 and images.shape[2] == masks.shape[1] and images.shape[3] == masks.shape[2]:
+                pass  # already ordered correctly
+            else:
+                raise AssertionError("unexpected swap for masks tensor that isn't 3D or 4D (BxCxHxW or BxHxW -> BxHxW)")
+        # swap images last even though we checked it first to make indices easier to understand against preds/masks
+        images = np.transpose(images, (0, 2, 3, 1))
     image_list = [get_displayable_image(images[batch_idx, ...]) for batch_idx in range(images.shape[0])]
+    preds_list = []
+    masks_list = []
+    stack_list = [img for img in image_list]
     image_gray_list = [cv.cvtColor(cv.cvtColor(image, cv.COLOR_BGR2GRAY), cv.COLOR_GRAY2BGR) for image in image_list]
     nb_imgs = len(image_list)
     grid_size_x, grid_size_y = nb_imgs, 1  # all images on one row, by default (add gt and preds as extra rows)
@@ -409,13 +428,14 @@ def draw_segments(images, preds=None, masks=None, color_map=None, redraw=None, b
         masks = masks.numpy()
         if color_map is not None:
             masks = [apply_color_map(masks[idx], color_map) for idx in range(masks.shape[0])]
-        image_list += [cv.addWeighted(image_gray_list[idx], 0.3, masks[idx], 0.7, 0)
-                       if masks[idx].dtype == np.uint8 else (image_list[idx] * masks[idx]).astype(np.uint8)
-                       for idx in range(nb_imgs)]
+        masks_list = [cv.addWeighted(image_gray_list[idx], 0.3, masks[idx], 0.7, 0)
+                      if masks[idx].dtype == np.uint8 else (image_list[idx] * masks[idx]).astype(np.uint8)
+                      for idx in range(nb_imgs)]
+        stack_list += masks_list
         grid_size_y += 1
     if preds is not None:
         if not isinstance(preds, list) and not (isinstance(preds, torch.Tensor) and preds.dim() == 4):
-            raise AssertionError("expected segmentation preds to be in list or 3-d tensor format (BxCxHxW)")
+            raise AssertionError("expected segmentation preds to be in list or 4-d tensor format (BxCxHxW)")
         if isinstance(preds, list):
             if all([isinstance(p, list) for p in preds]):
                 preds = list(itertools.chain.from_iterable(preds))  # merge all augmented lists together
@@ -436,34 +456,52 @@ def draw_segments(images, preds=None, masks=None, color_map=None, redraw=None, b
         preds = preds.numpy()
         if color_map is not None:
             preds = [apply_color_map(preds[idx], color_map) for idx in range(preds.shape[0])]
-        image_list += [cv.addWeighted(image_gray_list[idx], 0.3, preds[idx], 0.7, 0)
-                       if preds[idx].dtype == np.uint8 else (image_list[idx] * preds[idx]).astype(np.uint8)
-                       for idx in range(nb_imgs)]
+        preds_list = [cv.addWeighted(image_gray_list[idx], 0.3, preds[idx], 0.7, 0)
+                      if preds[idx].dtype == np.uint8 else (image_list[idx] * preds[idx]).astype(np.uint8)
+                      for idx in range(nb_imgs)]
+        stack_list += preds_list
         grid_size_y += 1
-    return draw_images(image_list, redraw=redraw, window_name="segments", block=block,
+    if return_images:
+        return image_list, preds_list, masks_list
+    return draw_images(stack_list, redraw=redraw, window_name="segments", block=block,
                        grid_size_x=grid_size_x, grid_size_y=grid_size_y, **kwargs)
 
 
-def draw_classifs(images, preds=None, labels=None, class_names_map=None, redraw=None, block=False, **kwargs):
+def draw_classifs(images, preds=None, labels=None, is_multi_label=False, class_names_map=None, redraw=None, block=False, **kwargs):
     """Draws and returns a set of classification results."""
     image_list = [get_displayable_image(images[batch_idx, ...]) for batch_idx in range(images.shape[0])]
     caption_list = [""] * len(image_list)
     if labels is not None:  # convert labels to flat list, if available
-        if not isinstance(labels, list) and not (isinstance(labels, torch.Tensor) and labels.dim() == 1):
-            raise AssertionError("expected classification labels to be in list or 1-d tensor format")
-        if isinstance(labels, list):
-            if all([isinstance(lbl, list) for lbl in labels]):
-                labels = list(itertools.chain.from_iterable(labels))  # merge all augmented lists together
-            if all([isinstance(t, torch.Tensor) for t in labels]):
-                labels = torch.cat(labels, 0)
-        if isinstance(labels, torch.Tensor):
-            labels = labels.tolist()
-        if images.shape[0] != len(labels):
-            raise AssertionError("images/labels count mismatch")
-        if class_names_map is not None:
-            labels = [class_names_map[lbl] if lbl in class_names_map else lbl for lbl in labels]
-        for idx in range(len(image_list)):
-            caption_list[idx] = f"GT={labels[idx]}"
+        if is_multi_label:
+            # curr impl does not support augmented labels (will throw)
+            assert class_names_map is not None, "multi-label classif display requires class name map"
+            assert isinstance(labels, torch.Tensor) and labels.dim() == 2 and labels.dtype == torch.int32, \
+                "unexpected labels array type/dims"
+            assert len(images) == len(labels) and labels.shape[1] == len(class_names_map), "invalid labels array shape"
+            for image_idx in range(len(image_list)):
+                caption_list[image_idx] = ""
+                for class_idx in range(len(class_names_map)):
+                    if labels[image_idx][class_idx]:
+                        if len(caption_list[image_idx]) > 0:
+                            caption_list[image_idx] += ", "
+                        caption_list[image_idx] += str(class_names_map[class_idx])
+                caption_list[image_idx] = "GT=" + caption_list[image_idx]
+        else:
+            if not isinstance(labels, list) and not (isinstance(labels, torch.Tensor) and labels.dim() == 1):
+                raise AssertionError("expected classification labels to be in list or 1-d tensor format")
+            if isinstance(labels, list):
+                if all([isinstance(lbl, list) for lbl in labels]):
+                    labels = list(itertools.chain.from_iterable(labels))  # merge all augmented lists together
+                if all([isinstance(t, torch.Tensor) for t in labels]):
+                    labels = torch.cat(labels, 0)
+            if isinstance(labels, torch.Tensor):
+                labels = labels.tolist()
+            if images.shape[0] != len(labels):
+                raise AssertionError("images/labels count mismatch")
+            if class_names_map is not None:
+                labels = [class_names_map[lbl] if lbl in class_names_map else lbl for lbl in labels]
+            for idx in range(len(image_list)):
+                caption_list[idx] = f"GT={labels[idx]}"
     if preds is not None:  # convert predictions to flat list, if available
         if not isinstance(preds, list) and not (isinstance(preds, torch.Tensor) and preds.dim() == 2):
             raise AssertionError("expected classification predictions to be in list or 2-d tensor format (BxC)")
@@ -510,7 +548,7 @@ def draw(task, input, pred=None, target=None, block=False, ch_transpose=True, fl
         target = target.cpu().detach()  # avoid latency for preprocessing on gpu
     if isinstance(task, thelper.tasks.Classification):
         class_names_map = {idx: name for name, idx in task.class_indices.items()}
-        return draw_classifs(images=input, preds=pred, labels=target,
+        return draw_classifs(images=input, preds=pred, labels=target, is_multi_label=task.multi_label,
                              class_names_map=class_names_map, redraw=redraw, block=block, **kwargs)
     elif isinstance(task, thelper.tasks.Segmentation):
         color_map = task.color_map if task.color_map else {idx: get_label_color_mapping(idx + 1) for idx in task.class_indices.values()}
@@ -703,9 +741,9 @@ def draw_bbox(image, tl, br, text, color, box_thickness=2, font_thickness=1,
     return win_name, image
 
 
-def draw_bboxes(images,                 # type: thelper.typedefs.ImageArray
-                preds=None,             # type: Optional[thelper.typedefs.BoundingBoxArray]
-                bboxes=None,            # type: Optional[thelper.typedefs.BoundingBoxArray]
+def draw_bboxes(images,                 # type: thelper.typedefs.InputType
+                preds=None,             # type: Optional[thelper.typedefs.AnyPredictionType]
+                bboxes=None,            # type: Optional[thelper.typedefs.AnyTargetType]
                 color_map=None,         # type: Optional[thelper.typedefs.ClassColorMap]
                 redraw=None,            # type: Optional[thelper.typedefs.DrawingType]
                 block=False,            # type: Optional[bool]
