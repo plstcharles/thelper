@@ -92,7 +92,7 @@ class BigEarthNetPatch:
                     if band.shape[0] != target_size:
                         band = cv.resize(band, (target_size, target_size), interpolation=cv.INTER_CUBIC)
                     if norm_meanstddev is not None and len(norm_meanstddev) > 0:
-                        band = (band.astype(np.float) - norm_meanstddev[0]) / norm_meanstddev[1]
+                        band = (band.astype(float) - norm_meanstddev[0]) / norm_meanstddev[1]
                     if band.dtype != target_dtype:
                         band = band.astype(target_dtype)
                     image[band_idx] = band

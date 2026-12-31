@@ -676,7 +676,7 @@ def draw_confmat(confmat, class_list, size_inch=(5, 5), dpi=160, normalize=False
         np.delete(confmat, unset_idx, 1)
     if normalize:
         row_sums = confmat.sum(axis=1)[:, np.newaxis]
-        confmat = np.nan_to_num(confmat.astype(np.float) / np.maximum(row_sums, 0.0001))
+        confmat = np.nan_to_num(confmat.astype(float) / np.maximum(row_sums, 0.0001))
     fig = plt.figure(num="confmat", figsize=size_inch, dpi=dpi, facecolor="w", edgecolor="k")
     fig.clf()
     ax = fig.add_subplot(1, 1, 1)
@@ -859,7 +859,5 @@ def apply_color_map(image, colormap, dst=None):
 def fig2array(fig):
     """Transforms a pyplot figure into a numpy-compatible RGB array."""
     fig.canvas.draw()
-    w, h = fig.canvas.get_width_height()
-    buf = np.frombuffer(fig.canvas.tostring_rgb(), dtype=np.uint8)
-    buf.shape = (w, h, 3)
+    buf = np.array(fig.canvas.buffer_rgba(), dtype=np.uint8)[..., :3]
     return buf
